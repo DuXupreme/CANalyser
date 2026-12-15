@@ -71,7 +71,7 @@
                 <DataGridCheckBoxColumn Header="Kies" Binding="{Binding IsSelected, UpdateSourceTrigger=PropertyChanged}" Width="55" />
                 <DataGridTextColumn Header="Machine volgens bron" Binding="{Binding MachineDisplay}" Width="210" IsReadOnly="True" />
                 <DataGridTextColumn Header="Sessie" Binding="{Binding Session}" Width="130" IsReadOnly="True" />
-                <DataGridTextColumn Header="Bestand" Binding="{Binding Name}" Width="*" MinWidth="230" IsReadOnly="True" />
+                <DataGridTextColumn Header="Bestand" Binding="{Binding FileDisplay}" SortMemberPath="Name" Width="*" MinWidth="230" IsReadOnly="True" />
                 <DataGridTextColumn Header="Gedeelde markering" Binding="{Binding AnnotationDisplay}" Width="220" IsReadOnly="True" />
                 <DataGridTextColumn Header="Log gestart (loggerklok)" Binding="{Binding RecordedDisplay}" SortMemberPath="RecordedAt" Width="210" IsReadOnly="True" />
                 <DataGridTextColumn Header="Tijdkwaliteit" Binding="{Binding ClockDisplay}" Width="185" IsReadOnly="True" />
@@ -86,15 +86,18 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <StackPanel>
-                <StackPanel Orientation="Horizontal">
-                    <Button Content="Sessie toevoegen" Padding="10,4" Margin="0,0,8,0" Click="OnSelectSessionClick" />
+                <WrapPanel>
+                    <Button x:Name="SelectSessionButton" Content="Sessie toevoegen" Padding="10,4" Margin="0,0,8,0" Click="OnSelectSessionClick" />
                     <Button Content="Sessie uitvinken" Padding="10,4" Margin="0,0,8,0" Click="OnDeselectSessionClick" />
-                    <Button Content="Alles selecteren" Padding="10,4" Margin="0,0,8,0" Click="OnSelectAllClick" />
+                    <Button x:Name="SelectAllButton" Content="Alles selecteren" Padding="10,4" Margin="0,0,8,0" Click="OnSelectAllClick" />
                     <Button Content="Niets selecteren" Padding="10,4" Click="OnSelectNoneClick" />
-                </StackPanel>
+                    <CheckBox x:Name="ShowDiagnosticsBox" Content="Loggerdiagnostiek tonen" VerticalAlignment="Center" Margin="12,0,0,0"
+                              ToolTip="Toon ook bestanden met uitsluitend interne loggerberichten. Verborgen tussendelen blijven in de download om de reeks compleet te houden."
+                              Checked="OnVisibilityFilterChanged" Unchecked="OnVisibilityFilterChanged" />
+                </WrapPanel>
                 <WrapPanel Margin="0,8,0,0">
                     <CheckBox x:Name="ShowExcludedBox" Content="Gemarkeerde bestanden tonen" VerticalAlignment="Center" Margin="0,0,12,0"
-                              Checked="OnShowExcludedChanged" Unchecked="OnShowExcludedChanged" />
+                              Checked="OnVisibilityFilterChanged" Unchecked="OnVisibilityFilterChanged" />
                     <TextBlock Text="Reden" VerticalAlignment="Center" Margin="0,0,6,0" />
                     <TextBox x:Name="AnnotationReasonBox" Width="220" MaxLength="2000" ToolTip="Reden voor de markering van de gemarkeerde tabelrijen" Margin="0,0,8,0" />
                     <Button x:Name="MarkExcludedButton" Content="Markeer als niet nuttig" Click="OnMarkExcludedClick" Padding="10,4" Margin="0,0,8,0" />

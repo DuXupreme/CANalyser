@@ -17,6 +17,8 @@ public sealed partial class OnlineLogRow : ObservableObject
     public required DateTimeOffset UploadedAt { get; init; }
     public required long SizeBytes { get; init; }
     public OnlineLogFile? Provenance { get; init; }
+    public bool IsDiagnosticOnly => Provenance?.IsDiagnosticOnly == true;
+    public string FileDisplay => IsDiagnosticOnly ? Name + "\nAlleen loggerdiagnostiek" : Name;
     public bool IsExcluded => Provenance?.Annotation?.Excluded == true;
     public string AnnotationDisplay => Provenance?.Annotation is not { } annotation ? "Markering onbekend"
         : annotation.Excluded ? "Niet nuttig: " + annotation.Reason : "Niet gemarkeerd";

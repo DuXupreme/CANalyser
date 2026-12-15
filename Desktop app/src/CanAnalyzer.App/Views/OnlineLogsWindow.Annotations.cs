@@ -11,13 +11,21 @@ public partial class OnlineLogsWindow
     private string SelectedTimeBasis => TimeBasisBox.SelectedValue as string ?? "recording";
 
     private OnlineLogSelection[] CreateSelectionWithOmissions(IEnumerable<OnlineLogRow> selected) =>
-        OnlineLogSelectionPolicy.IncludeMarkedBetweenSelections(CreateSelections(selected), CreateSelections(Rows));
+        OnlineLogSelectionPolicy.IncludeMarkedBetweenSelections(CreateSelections(selected),
+            CreateSelections(Rows.Where(row => row.IsExcluded || row.IsDiagnosticOnly)),
+            ShowDiagnosticsBox.IsChecked == true ? null : _diagnosticKeys);
 
-    private void OnShowExcludedChanged(object sender, RoutedEventArgs e)
+    private bool IsRowVisible(OnlineLogRow row) =>
+        (!row.IsExcluded || ShowExcludedBox.IsChecked == true) &&
+        (!row.IsDiagnosticOnly || ShowDiagnosticsBox.IsChecked == true);
+
+    private void OnVisibilityFilterChanged(object sender, RoutedEventArgs e)
     {
         if (LogsGrid is null) return;
         LogsGrid.CommitEdit();
+        LogsGrid.CommitEdit(System.Windows.Controls.DataGridEditingUnit.Row, true);
         CollectionViewSource.GetDefaultView(Rows).Refresh();
+        SetSelection(Rows.Where(row => !IsRowVisible(row)), false);
     }
 
     private async void OnMarkExcludedClick(object sender, RoutedEventArgs e) => await UpdateAnnotationsAsync(true);
@@ -26,7 +34,7 @@ public partial class OnlineLogsWindow
     private async Task UpdateAnnotationsAsync(bool excluded)
     {
         LogsGrid.CommitEdit();
-        var rows = LogsGrid.SelectedItems.OfType<OnlineLogRow>().ToArray();
+        var rows = LogsGrid.SelectedItems.OfType<OnlineLogRow>().Where(IsRowVisible).ToArray();
         var reason = AnnotationReasonBox.Text.Trim();
         if (!_annotationsAvailable || rows.Length is < 1 or > 25 ||
             rows.Any(row => row.Provenance?.Annotation is null || string.IsNullOrWhiteSpace(row.Provenance.ObjectVersion)))

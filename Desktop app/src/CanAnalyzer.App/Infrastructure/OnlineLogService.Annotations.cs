@@ -31,15 +31,20 @@ public sealed partial class OnlineLogService
     private async Task<DownloadPlanResponse> RequestDownloadPlanAsync(string[] keys, CancellationToken cancellationToken,
         IReadOnlyList<OnlineLogSelection>? expected = null)
     {
-        using var request = CreateDashboardRequest(HttpMethod.Post, "api/download-plan");
-        request.Content = expected is null ? JsonContent.Create(new { keys }) : JsonContent.Create(new
+        // This POST only reads metadata and obtains signed URLs. Recreate its JSON for each attempt.
+        HttpRequestMessage CreatePlanRequest()
         {
-            keys, includeExcluded = false,
-            expectedObjects = expected.Select(file => new { key = file.Key, objectVersion = file.ObjectVersion }),
-            expectedAnnotations = expected.Select(file => new { key = file.Key, revision = file.Annotation!.Revision })
-        });
-        using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        await EnsureDashboardSuccessAsync(request, response, cancellationToken).ConfigureAwait(false);
+            var request = CreateDashboardRequest(HttpMethod.Post, "api/download-plan");
+            request.Content = expected is null ? JsonContent.Create(new { keys }) : JsonContent.Create(new
+            {
+                keys, includeExcluded = false,
+                expectedObjects = expected.Select(file => new { key = file.Key, objectVersion = file.ObjectVersion }),
+                expectedAnnotations = expected.Select(file => new { key = file.Key, revision = file.Annotation!.Revision })
+            });
+            return request;
+        }
+
+        using var response = await SendReadAsync(CreatePlanRequest, cancellationToken).ConfigureAwait(false);
         return await response.Content.ReadFromJsonAsync<DownloadPlanResponse>(cancellationToken: cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidDataException("Het online-downloadplan is leeg.");
     }

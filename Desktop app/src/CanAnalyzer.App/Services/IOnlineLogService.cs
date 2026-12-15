@@ -11,6 +11,8 @@ public sealed record OnlineLogFile(
     long SizeBytes)
 {
     public DateTimeOffset? RawRecordedAtUtc => RecordedAt;
+    // Local, version-specific observation. Never sent as a shared annotation.
+    public bool IsDiagnosticOnly { get; init; }
     public string ClockQuality { get; init; } = "unverified";
     public string? ClockEvidence { get; init; }
     public string MachineAssignmentQuality { get; init; } = "unverified";
@@ -45,6 +47,7 @@ public sealed record OnlineLogQueryResult(
     int UnknownRecordingTimes)
 {
     public bool AnnotationsAvailable { get; init; }
+    public int UncheckedDiagnosticCandidates { get; init; }
     public int DownloadManifestVersion { get; init; }
 }
 

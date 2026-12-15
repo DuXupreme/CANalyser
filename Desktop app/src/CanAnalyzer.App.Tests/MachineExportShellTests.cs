@@ -6,6 +6,7 @@ using CanAnalyzer.App.Services;
 using CanAnalyzer.App.Models;
 using CanAnalyzer.App.State;
 using CanAnalyzer.App.ViewModels;
+using CanAnalyzer.App.Views;
 using CanAnalyzer.Core.Analysis;
 using CanAnalyzer.Core.Domain;
 using CanAnalyzer.Core.Interfaces;
@@ -16,6 +17,79 @@ namespace CanAnalyzer.App.Tests;
 
 public sealed class MachineExportShellTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ClearAllCacheConfirmsAndRetiresOnlyCachedSources(bool loadDataset) => PlotRegressionTests.OnDispatcher(async () =>
+    {
+        var root = Directory.CreateTempSubdirectory("canalyser-cleanup-").FullName;
+        try
+        {
+            var downloads = Directory.CreateDirectory(Path.Combine(root, "online-cache")).FullName;
+            var frames = Directory.CreateDirectory(Path.Combine(root, "frame-cache")).FullName;
+            var zip = Path.Combine(downloads, "online-logs-0123456789ABCDEF01234567.zip");
+            var source = Path.Combine(root, "recording.MF4");
+            var dbc = Path.Combine(root, "machine.dbc");
+            var old = Path.Combine(frames, $"{Guid.NewGuid():N}");
+            foreach (var path in new[] { zip, source, dbc, old + ".frames", old + ".index" })
+                File.WriteAllBytes(path, new byte[100]);
+
+            var settings = new MemorySettings(new()
+            {
+                LastLogFilePath = loadDataset ? zip : source, LastDbcFilePath = dbc, RecentLogFiles = [zip, source]
+            });
+            var telemetry = new AnalyticsRegressionTests.Telemetry();
+            var dialogs = new RecordingDialogs();
+            var limits = new DisplayLimits();
+            var active = new ActiveUsageViewModel(telemetry);
+            using var analysis = new AnalysisViewModel(new PlotModelBuilder(), null!, null!, null!,
+                new XAxisSyncService(), telemetry, active, NullLogger<AnalysisViewModel>.Instance, limits);
+            using var dataset = Dataset();
+            var storage = new SettingsDiagnosticsViewModel(new NoUpdates(), dialogs, telemetry, limits, root, downloads);
+            using var shell = new MainWindowViewModel(new SyntheticPipeline(dataset), null!, null!, null!, null!, null!, null!,
+                dialogs, settings, telemetry, analysis, new JoystickAnalyticsViewModel(new JoystickAnalyticsService(), telemetry, active),
+                new RawFramesViewModel(new RawFrameFilterService(), limits), new BusmasterViewModel(limits, telemetry),
+                storage, null!, NullLogger<MainWindowViewModel>.Instance);
+            if (loadDataset) await shell.LoadAndDecodeCommand.ExecuteAsync(null);
+            Assert.Empty(dialogs.Errors);
+            await storage.RefreshOnlineCacheCommand.ExecuteAsync(null);
+            Assert.Contains("300 B", storage.TotalCacheStatus);
+            var command = storage.ClearAllCacheCommand;
+            var view = new SettingsDiagnosticsView { DataContext = storage };
+            await ComparisonAndStorageVisualTests.Render(view, "settings-storage.png");
+            Assert.Single(ComparisonAndStorageVisualTests.Find<System.Windows.Controls.Button>(view),
+                button => ReferenceEquals(command, button.Command) && button.IsEnabled);
+            shell.IsBusy = true;
+            Assert.False(command.CanExecute(null));
+            await command.ExecuteAsync(null);
+            Assert.Empty(dialogs.Confirmations);
+            shell.IsBusy = false;
+            await command.ExecuteAsync(null); // Decline confirmation.
+            Assert.Single(dialogs.Confirmations);
+            Assert.True(File.Exists(zip));
+            Assert.True(File.Exists(old + ".frames"));
+            Assert.Equal(loadDataset, storage.CloseDatasetAndClearAnalysisCacheCommand.CanExecute(null));
+            dialogs.ConfirmResult = true;
+            await command.ExecuteAsync(null);
+            Assert.Equal(2, dialogs.Confirmations.Count);
+            Assert.Contains("300 B vrijgemaakt", storage.AnalysisCleanupStatus);
+            Assert.EndsWith(" 0 B", storage.TotalCacheStatus);
+            Assert.False(storage.CloseDatasetAndClearAnalysisCacheCommand.CanExecute(null));
+            Assert.True(command.CanExecute(null));
+            Assert.False(shell.IsBusy);
+            Assert.False(File.Exists(zip));
+            Assert.Empty(Directory.GetFiles(frames));
+            Assert.Equal(loadDataset ? null : source, shell.LogFilePath);
+            Assert.Equal(shell.LogFilePath, shell.LoadedSettings.LastLogFilePath);
+            Assert.Equal(source, Assert.Single(storage.RecentLogFiles));
+            Assert.Equal(source, Assert.Single(shell.LoadedSettings.RecentLogFiles));
+            Assert.True(File.Exists(source));
+            Assert.True(File.Exists(dbc));
+            Assert.Equal(dbc, shell.DbcFilePath);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    });
+
     [Fact]
     public Task PublicExportCommandKeepsFullDatasetResultsWhenScreenSelectionsChange()
         => PlotRegressionTests.OnDispatcher(async () =>
@@ -290,7 +364,8 @@ public sealed class MachineExportShellTests
         public List<(string Title, string Message)> Confirmations { get; } = [];
         public void ShowInfo(string title, string message) => Information.Add((title, message));
         public void ShowError(string title, string message) => Errors.Add((title, message));
-        public bool Confirm(string title, string message) { Confirmations.Add((title, message)); return false; }
+        public bool ConfirmResult { get; set; }
+        public bool Confirm(string title, string message) { Confirmations.Add((title, message)); return ConfirmResult; }
     }
 
     private sealed class UnexpectedFileDialogs : IFileDialogService

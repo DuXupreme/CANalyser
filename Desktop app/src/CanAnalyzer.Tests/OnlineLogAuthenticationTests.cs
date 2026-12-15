@@ -24,6 +24,102 @@ public sealed class OnlineLogAuthenticationTests
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.GatewayTimeout)]
+    [InlineData(HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.RequestTimeout)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    public async Task TransientLogListFailureRetriesSameQueryAndSavesLoginOnlyAfterSuccess(HttpStatusCode status)
+    {
+        var store = new MemoryCredentialStore();
+        var requests = new List<Uri>();
+        using var service = CreateService(request =>
+        {
+            Assert.Equal(Basic("operator", "test-only"), request.Headers.Authorization?.ToString());
+            Assert.Null(store.Saved);
+            requests.Add(request.RequestUri!);
+            return requests.Count == 1 ? RetryImmediately(status) : LogList();
+        }, store: store);
+        service.SetCredentials("operator", "test-only", rememberFor30Days: true);
+
+        Assert.Empty((await GetLogs(service)).Files);
+
+        Assert.Equal(2, requests.Count);
+        Assert.Equal(requests[0], requests[1]);
+        Assert.Equal(1, store.SaveCount);
+    }
+
+    [Fact]
+    public async Task PersistentGatewayTimeoutStopsAfterThreeAttemptsAndKeepsHttpStatus()
+    {
+        var attempts = 0;
+        using var service = CreateService(_ =>
+        {
+            attempts++;
+            return RetryImmediately(HttpStatusCode.GatewayTimeout);
+        });
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => GetLogs(service));
+
+        Assert.Equal(3, attempts);
+        Assert.Equal(HttpStatusCode.GatewayTimeout, error.StatusCode);
+        Assert.Contains("HTTP 504", error.Message);
+    }
+
+    [Fact]
+    public async Task ClosingTheWindowCancelsTheRetryDelay()
+    {
+        var attempts = 0;
+        using var service = CreateService(_ =>
+        {
+            attempts++;
+            return new(HttpStatusCode.GatewayTimeout);
+        });
+        using var cancellation = new CancellationTokenSource();
+
+        var pending = service.GetLogsAsync("22484AAA", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow, cancellation.Token);
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public async Task LongRetryAfterDoesNotCausePrematureRetries()
+    {
+        var attempts = 0;
+        using var service = CreateService(_ =>
+        {
+            attempts++;
+            var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromMinutes(1));
+            return response;
+        });
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => GetLogs(service));
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, error.StatusCode);
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public async Task AnnotationWriteIsNeverReplayedAfterGatewayTimeout()
+    {
+        var attempts = 0;
+        using var service = CreateService(request =>
+        {
+            Assert.Equal("/api/log-annotations", request.RequestUri!.AbsolutePath);
+            attempts++;
+            return RetryImmediately(HttpStatusCode.GatewayTimeout);
+        });
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => service.UpdateAnnotationsAsync(
+            [new(Selection()[0].Key, "v1", null, true, "test")], default));
+
+        Assert.Equal(1, attempts);
+    }
+
+    [Theory]
     [InlineData("Basic")]
     [InlineData("bAsIc")]
     public async Task BasicChallengeRequestsLoginWithoutExposingResponseBody(string scheme)
@@ -131,6 +227,40 @@ public sealed class OnlineLogAuthenticationTests
     }
 
     [Fact]
+    public async Task RetryingPlanAndSignedDownloadKeepsVersionChecksAndCredentialsSeparate()
+    {
+        using var cache = new TemporaryCache();
+        var plans = 0;
+        var downloads = 0;
+        var selection = Selection()[0] with { ETag = "\"v1\"" };
+        using var service = CreateService(request =>
+        {
+            if (request.RequestUri!.Host == "dashboard.example.test")
+            {
+                Assert.Equal(Basic("operator", "test-only"), request.Headers.Authorization?.ToString());
+                Assert.IsType<JsonContent>(request.Content);
+                return ++plans == 1 ? RetryImmediately(HttpStatusCode.GatewayTimeout) : Plan();
+            }
+
+            Assert.Null(request.Headers.Authorization);
+            Assert.Equal(selection.ETag, Assert.Single(request.Headers.IfMatch).ToString());
+            if (++downloads == 1) return RetryImmediately(HttpStatusCode.ServiceUnavailable);
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([42]) };
+            response.Headers.ETag = new EntityTagHeaderValue(selection.ETag);
+            return response;
+        }, cache.Path);
+        service.SetCredentials("operator", "test-only");
+
+        var archive = await service.DownloadArchiveAsync([selection], null, default);
+
+        Assert.Equal(2, plans);
+        Assert.Equal(2, downloads);
+        using var zip = System.IO.Compression.ZipFile.OpenRead(archive);
+        Assert.Equal(1L, zip.GetEntry(selection.Key)!.Length);
+        Assert.Equal(2, zip.Entries.Count); // One log and the manifest.
+    }
+
+    [Fact]
     public async Task PlanBasicChallengeRequestsLoginAndRemovesPartialArchive()
     {
         using var cache = new TemporaryCache();
@@ -203,6 +333,11 @@ public sealed class OnlineLogAuthenticationTests
 
     private static string Basic(string username, string password) =>
         "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(username + ":" + password));
+
+    private static HttpResponseMessage RetryImmediately(HttpStatusCode status) => new(status)
+    {
+        Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.Zero) }
+    };
 
     private static Task<OnlineLogQueryResult> GetLogs(OnlineLogService service) => service.GetLogsAsync("22484AAA",
         DateTimeOffset.Parse("2026-10-04T00:00:00Z"), DateTimeOffset.Parse("2026-10-05T00:00:00Z"), default);

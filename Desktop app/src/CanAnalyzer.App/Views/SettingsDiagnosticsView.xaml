@@ -83,23 +83,35 @@
                     <TextBlock Text="{Binding TotalCacheStatus}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6" />
                     <TextBlock Text="{Binding OnlineCacheStatus}" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding AnalysisCacheStatus}" TextWrapping="Wrap" Margin="0,4,0,0" />
-                    <TextBlock Text="Gedownloade ZIP-bestanden worden tijdelijk bewaard om herhaald downloaden te voorkomen. Na wissen worden ze zo nodig opnieuw gedownload. De analyseopslag bevat actieve en achtergebleven tijdelijke bestanden. Ongebruikte analyseopslag wissen behoudt actieve datasets en imports, ook in andere CANalyser-vensters. Oude opslag zonder eigenaarregistratie blijft bewaard. Bronlogs, databases, profielen, exports en logs op AWS blijven behouden."
-                               TextWrapping="Wrap" Margin="0,6,0,8" />
-                    <TextBlock Text="Opslaglocaties" FontWeight="SemiBold" Margin="0,6,0,4" />
-                    <TextBlock Text="Downloadcache" />
-                    <TextBox Text="{Binding DownloadCacheDirectory, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="0,2,0,6" />
-                    <TextBlock Text="Frame-cache" />
-                    <TextBox Text="{Binding FrameCacheDirectory, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="0,2,0,6" />
-                    <TextBlock Text="Gedecodeerde data (sample-cache)" />
-                    <TextBox Text="{Binding SampleCacheDirectory, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="0,2,0,8" />
-                    <TextBlock Text="Tijdelijke MF4-conversie" Margin="0,6,0,0" />
-                    <TextBox Text="{Binding ConversionCacheDirectory, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="0,2,0,8" />
-                    <Button Content="Downloadcache wissen" Command="{Binding ClearOnlineCacheCommand}" />
-                    <Button Content="Ongebruikte analyseopslag wissen" Command="{Binding ClearUnusedAnalysisCacheCommand}" Margin="0,6,0,0" />
-                    <Button Content="Dataset sluiten en analyseopslag wissen" Command="{Binding CloseDatasetAndClearAnalysisCacheCommand}" Margin="0,6,0,0"
-                            ToolTip="Annuleert lopende analyses, sluit de huidige dataset en wist daarna ongebruikte analyseopslag. Actieve sessies in andere instanties blijven bewaard. Wacht eerst tot een import of export klaar is." />
-                    <TextBlock Text="{Binding AnalysisCleanupStatus}" TextWrapping="Wrap" Margin="0,6,0,0" />
-                    <Button Content="Opslag vernieuwen" Command="{Binding RefreshOnlineCacheCommand}" Margin="0,6,0,0" />
+                    <TextBlock Text="Alle cache wissen sluit de huidige dataset en ruimt ook oude cachebestanden op. Je bronlogs, databases, profielen, exports en logs op AWS blijven behouden."
+                               TextWrapping="Wrap" Margin="0,8" />
+                    <UniformGrid Columns="2">
+                        <Button Content="Alle cache wissen…" Command="{Binding ClearAllCacheCommand}" Padding="4,5" Margin="0,0,3,0"
+                                ToolTip="Wist na bevestiging ook gedownloade ZIP-bestanden. Sluit eerst andere CANalyser-vensters en wacht tot imports en exports klaar zijn." />
+                        <Button Content="Opslag vernieuwen" Command="{Binding RefreshOnlineCacheCommand}" Padding="4,5" Margin="3,0,0,0" />
+                    </UniformGrid>
+                    <TextBlock Text="{Binding AnalysisCleanupStatus}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,6,0,0" />
+                    <Expander Header="Afzonderlijk opruimen" Margin="0,6,0,0">
+                        <StackPanel Margin="0,4,0,6">
+                            <TextBlock Text="Deze opties bewaren oude analysebestanden. Actieve analyses blijven open tenzij je de dataset sluit." TextWrapping="Wrap" Margin="0,0,0,6" />
+                            <Button Content="Downloadcache wissen" Command="{Binding ClearOnlineCacheCommand}" />
+                            <Button Content="Ongebruikte analyseopslag wissen" Command="{Binding ClearUnusedAnalysisCacheCommand}" Margin="0,6,0,0" />
+                            <Button Content="Dataset sluiten en analyseopslag wissen" Command="{Binding CloseDatasetAndClearAnalysisCacheCommand}" Margin="0,6,0,0"
+                                    ToolTip="Stopt lopende analyses en sluit de huidige dataset. Actieve sessies in andere vensters blijven bewaard." />
+                        </StackPanel>
+                    </Expander>
+                    <Expander Header="Opslaglocaties" Margin="0,6,0,0">
+                        <StackPanel Margin="0,4,0,0">
+                            <TextBlock Text="Downloadcache" />
+                            <TextBox Text="{Binding DownloadCacheDirectory, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="0,2,0,6" />
+                            <TextBlock Text="Frame-cache" />
+                            <TextBox Text="{Binding FrameCacheDirectory, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="0,2,0,6" />
+                            <TextBlock Text="Gedecodeerde data (sample-cache)" />
+                            <TextBox Text="{Binding SampleCacheDirectory, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="0,2,0,6" />
+                            <TextBlock Text="Tijdelijke MF4-conversie" />
+                            <TextBox Text="{Binding ConversionCacheDirectory, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Margin="0,2,0,0" />
+                        </StackPanel>
+                    </Expander>
                 </StackPanel>
             </GroupBox>
             <GroupBox Header="Geselecteerd voor volgende import" Margin="0,0,0,8">

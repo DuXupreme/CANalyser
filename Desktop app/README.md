@@ -2,10 +2,11 @@
   <img src="src/CanAnalyzer.App/Resources/Branding/canalyser-lockup.svg" alt="CANalyser" width="520">
 </p>
 
-# CANalyser 2.5.2 (.NET 8 WPF)
+# CANalyser 2.5.3 (.NET 8 WPF)
 
 CANalyser is de enige productiecode voor traceerbare analyse van Classic CAN en CAN FD. De Python/Dash-prototypeversie is gearchiveerd onder `legacy/` en is nadrukkelijk niet geschikt voor productieanalyses.
 
+> Met [versie 2.5.3](RELEASE_NOTES_2.5.3.md) kun je oude cachebestanden wissen. Online logs krijgen automatische herkansingen en een filter voor loggerdiagnostiek.
 > Versie `2.5.2` corrigeert de vensterfocus van de losse Signal Watch: activeren en verplaatsen brengt het hoofdvenster niet meer voor een losse subplot. Zie [release notes 2.5.2](RELEASE_NOTES_2.5.2.md), [Signal Watch in 2.5.1](RELEASE_NOTES_2.5.1.md) en de [vernieuwingen in 2.5.0](RELEASE_NOTES_2.5.0.md).
 > Versie `2.4.16` verplaatste grafiekvoorbereiding naar de achtergrond, annuleert achterhaalde verzoeken en verbetert cursor- en markerweergave. Exacte weergave blijft beperkt tot het zichtbare tijdvak; verschuiven, zoomen en resetten herstellen automatische downsampling.
 > Versie `2.4.12` herstelt toegang tot beveiligde online logs met een aanmeldvenster. Inloggegevens kunnen optioneel maximaal 30 dagen versleuteld worden onthouden; Afmelden verwijdert ze.
@@ -80,7 +81,10 @@ CANalyser is de enige productiecode voor traceerbare analyse van Classic CAN en 
 - Een complete sessie kan in één handeling worden toegevoegd of uitgevinkt. Meerdere sessies van dezelfde logger mogen samen worden geanalyseerd; de absolute tijd en meetonderbrekingen blijven behouden.
 - Online markeringen kunnen met een reden worden gedeeld en hersteld wanneer het dashboard deze functies ondersteunt. Gemarkeerde bestanden blijven op de server staan maar worden niet gedownload. Manifest 2 bewaart de uitgesloten objectversies en markeringsrevisies, ook voor verborgen tussendelen. Alleen zulke expliciete uitsluitingen mogen een onderbreking in deelnummers verklaren; onverklaarde ontbrekende delen blijven geblokkeerd.
 - Identieke online selecties worden maximaal zeven dagen lokaal hergebruikt; oude bestanden worden automatisch verwijderd en de cache wordt tot circa 2 GB begrensd.
-- Instellingen toont download- en analyseopslag afzonderlijk. Ongebruikte beheerde analysesessies kunnen worden gewist; een aparte actie sluit eerst de dataset en wacht op achtergrondlezers. Actieve sessies, bronlogs, DBC's, profielen en exports blijven beschermd. Oude opslag zonder eigenaarregistratie blijft behouden.
+- **Loggerdiagnostiek tonen** maakt verborgen delen weer zichtbaar. Bij het ophalen van de lijst controleert CANalyser maximaal 200 nieuwe MF4-bestanden van 100 tot 128 KiB per keer, met een gezamenlijke tijdslimiet van acht seconden. De app leest de bestanden in het geheugen en onthoudt per objectversie alleen het resultaat zolang de app draait. Klik op **Vernieuwen** om resterende kandidaten te controleren. Alleen herkende onbewerkte CANedge 4.11-bestanden met uitsluitend hartslag- en tijdberichten op het interne kanaal 9 verdwijnen uit beeld. Bij een onbekend formaat, een afgebroken controle of een machinebericht blijft het bestand zichtbaar. Verborgen tussendelen blijven bij downloaden behouden als de reeks anders zou worden onderbroken. Dit filter wijzigt geen gedeelde markeringen.
+- Bij een tijdelijke HTTP-fout (408, 429, 502, 503 of 504) probeert CANalyser de mislukte aanvraag voor de loglijst, het downloadplan of het bestand maximaal twee keer opnieuw. De wachttijd is standaard één en daarna twee seconden. Bij een langere door de server gevraagde wachttijd dan tien seconden stopt de app. Je kunt annuleren. Wijzigingen aan markeringen worden nooit automatisch herhaald.
+- Via **Instellingen → Opslag CANalyser → Alle cache wissen** sluit je na bevestiging de huidige dataset en wis je lokaal gedownloade ZIP-bestanden, afgebroken downloads, tijdelijke MF4-conversies en herkende analysebestanden. Sluit eerst andere CANalyser-vensters. Oudere versies laten tussen leesacties geen vergrendeling achter. De knop herkent hun tijdelijke bestanden aan de naam en map. Bronlogs, DBC's, profielen, exports, onbekende bestanden en logs op AWS blijven behouden.
+- Onder **Afzonderlijk opruimen** kun je alleen downloads of ongebruikte analyseopslag wissen, eventueel na het sluiten van de dataset. Deze acties laten oude analysebestanden zonder eigenaarregistratie staan. **Opslaglocaties** toont de vier cachemappen.
 - Multi-run Actuator Testbench CSV comparison: direct wide-CSV import, automatic
   alignment on the first STEP target transition, and ready-made overlays for
   position, error, PWM, current, bus voltage, and power (no DBC required)

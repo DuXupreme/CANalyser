@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -86,6 +87,13 @@ public sealed partial class OnlineLogService : IOnlineLogService, IDisposable
         DateTimeOffset toUtc, string timeBasis, CancellationToken cancellationToken)
     {
         if (timeBasis is not ("recording" or "uploaded")) throw new ArgumentOutOfRangeException(nameof(timeBasis));
+        var result = await GetCompleteListAsync(machineId, fromUtc, toUtc, timeBasis, cancellationToken).ConfigureAwait(false);
+        return await IdentifyDiagnosticsAsync(result, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<OnlineLogQueryResult> GetCompleteListAsync(string machineId, DateTimeOffset fromUtc,
+        DateTimeOffset toUtc, string timeBasis, CancellationToken cancellationToken)
+    {
         var result = await GetLogPageAsync(machineId, fromUtc, toUtc, timeBasis, cancellationToken).ConfigureAwait(false);
         if (!result.Truncated) return result;
         // The API caps each response at 200 newest files. Split the half-open
@@ -93,8 +101,8 @@ public sealed partial class OnlineLogService : IOnlineLogService, IDisposable
         if (toUtc - fromUtc <= TimeSpan.FromMilliseconds(1))
             throw new InvalidDataException("Te veel logs met dezelfde meettijd; de loglijst kan niet volledig worden geladen.");
         var middle = fromUtc.AddTicks((toUtc - fromUtc).Ticks / 2);
-        var earlier = await GetLogsAsync(machineId, fromUtc, middle, timeBasis, cancellationToken).ConfigureAwait(false);
-        var later = await GetLogsAsync(machineId, middle, toUtc, timeBasis, cancellationToken).ConfigureAwait(false);
+        var earlier = await GetCompleteListAsync(machineId, fromUtc, middle, timeBasis, cancellationToken).ConfigureAwait(false);
+        var later = await GetCompleteListAsync(machineId, middle, toUtc, timeBasis, cancellationToken).ConfigureAwait(false);
         return new OnlineLogQueryResult(earlier.Files.Concat(later.Files)
             .DistinctBy(static file => file.Key)
             .OrderByDescending(file => timeBasis == "uploaded" ? file.UploadedAt : file.RecordedAt).ToArray(), false,
@@ -124,9 +132,8 @@ public sealed partial class OnlineLogService : IOnlineLogService, IDisposable
                   + "&from=" + Uri.EscapeDataString(fromUtc.ToString("O", CultureInfo.InvariantCulture))
                   + "&to=" + Uri.EscapeDataString(toUtc.ToString("O", CultureInfo.InvariantCulture))
                   + "&timeBasis=" + timeBasis + "&includeExcluded=true";
-        using var request = CreateDashboardRequest(HttpMethod.Get, url);
-        using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        await EnsureDashboardSuccessAsync(request, response, cancellationToken).ConfigureAwait(false);
+        using var response = await SendReadAsync(() => CreateDashboardRequest(HttpMethod.Get, url), cancellationToken)
+            .ConfigureAwait(false);
         var payload = await response.Content.ReadFromJsonAsync<LogListResponse>(cancellationToken: cancellationToken).ConfigureAwait(false)
                       ?? throw new InvalidDataException("De online-loglijst is leeg of ongeldig.");
         if (!string.Equals(payload.TimeBasis, timeBasis, StringComparison.Ordinal))
@@ -242,42 +249,8 @@ public sealed partial class OnlineLogService : IOnlineLogService, IDisposable
                             if (!batch.Contains(key, StringComparer.Ordinal) || !byKey.TryGetValue(key, out var selected) ||
                                 !downloadedKeys.Add(key) || !archiveNames.Add(archiveName))
                                 throw new InvalidDataException("Het online-downloadplan bevat onverwachte of dubbele bestanden. Vernieuw de loglijst.");
-                            if (plannedFile.SizeBytes is { } plannedSize && plannedSize != selected.SizeBytes)
-                                throw new InvalidDataException("Een online logbestand is gewijzigd. Vernieuw de loglijst.");
-                            if (annotated is not null && (plan.SchemaVersion != 2 ||
-                                plannedFile.AnnotationRevision != selected.Annotation?.Revision ||
-                                plannedFile.ObjectVersion != selected.ObjectVersion))
-                                throw new InvalidDataException("Een bestand of markering is gewijzigd. Vernieuw de loglijst.");
-                            if (plannedFile.ObjectVersion is { } plannedVersion && selected.ObjectVersion is { } selectedVersion &&
-                                !string.Equals(plannedVersion, selectedVersion, StringComparison.Ordinal))
-                                throw new InvalidDataException("Een online logversie is gewijzigd. Vernieuw de loglijst.");
-                            if (plannedFile.MetadataRevision is { } plannedRevision && selected.MetadataRevision is { } selectedRevision &&
-                                !string.Equals(plannedRevision, selectedRevision, StringComparison.Ordinal))
-                                throw new InvalidDataException("De online bronmetadata is gewijzigd. Vernieuw de loglijst.");
-                            var expectedETag = plannedFile.ETag ?? selected.ETag;
-                            if (plannedFile.ETag is { } plannedETag && selected.ETag is { } selectedETag && plannedETag != selectedETag)
-                                throw new InvalidDataException("Een online logversie is gewijzigd. Vernieuw de loglijst.");
-                            using var downloadRequest = new HttpRequestMessage(HttpMethod.Get, downloadUri);
-                            if (expectedETag is not null)
-                                downloadRequest.Headers.IfMatch.Add(EntityTagHeaderValue.Parse(expectedETag));
-                            else if (selected.UploadedAtUtc is { } observedUpload)
-                                downloadRequest.Headers.IfUnmodifiedSince = observedUpload;
-                            using var response = await _httpClient.SendAsync(
-                                    downloadRequest,
-                                    HttpCompletionOption.ResponseHeadersRead,
-                                    cancellationToken)
-                                .ConfigureAwait(false);
-                            await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
-                            if (expectedETag is not null && response.Headers.ETag?.ToString() != expectedETag)
-                                throw new InvalidDataException("De ontvangen logversie wijkt af van het downloadplan (ETag).");
-                            if (plannedFile.VersionId is { Length: > 0 } versionId &&
-                                (!response.Headers.TryGetValues("x-amz-version-id", out var versions) || versions.SingleOrDefault() != versionId))
-                                throw new InvalidDataException("De ontvangen logversie wijkt af van het downloadplan (version ID).");
-                            if (selected.UploadedAtUtc is { } selectedUpload && response.Content.Headers.LastModified is { } receivedUpload &&
-                                selectedUpload.ToUnixTimeSeconds() != receivedUpload.ToUnixTimeSeconds())
-                                throw new InvalidDataException("De ontvangen uploadtijd wijkt af van de loglijst. Vernieuw de loglijst.");
-                            if (response.Content.Headers.ContentLength is { } contentLength && contentLength != selected.SizeBytes)
-                                throw new InvalidDataException("De downloadgrootte wijkt af van de loglijst. Vernieuw de loglijst.");
+                            using var response = await OpenVerifiedDownloadAsync(plan, plannedFile, selected,
+                                downloadUri, annotated is not null, cancellationToken).ConfigureAwait(false);
                             await using var source = await response.Content.ReadAsStreamAsync(cancellationToken)
                                 .ConfigureAwait(false);
                             var entry = archive.CreateEntry(archiveName, CompressionLevel.Optimal);
@@ -363,6 +336,106 @@ public sealed partial class OnlineLogService : IOnlineLogService, IDisposable
         // Do not use default headers: this client also follows signed download URLs.
         if (credentials is not null) request.Headers.Authorization = credentials.Authorization;
         return request;
+    }
+
+    private async Task<HttpResponseMessage> OpenVerifiedDownloadAsync(DownloadPlanResponse plan,
+        DownloadFileResponse plannedFile, OnlineLogSelection selected, Uri downloadUri,
+        bool checkAnnotations, CancellationToken cancellationToken)
+    {
+        if (plannedFile.SizeBytes is { } plannedSize && plannedSize != selected.SizeBytes)
+            throw new InvalidDataException("Een online logbestand is gewijzigd. Vernieuw de loglijst.");
+        if (checkAnnotations && (plan.SchemaVersion != 2 ||
+            plannedFile.AnnotationRevision != selected.Annotation?.Revision ||
+            plannedFile.ObjectVersion != selected.ObjectVersion))
+            throw new InvalidDataException("Een bestand of markering is gewijzigd. Vernieuw de loglijst.");
+        if (plannedFile.ObjectVersion is { } plannedVersion && selected.ObjectVersion is { } selectedVersion &&
+            !string.Equals(plannedVersion, selectedVersion, StringComparison.Ordinal))
+            throw new InvalidDataException("Een online logversie is gewijzigd. Vernieuw de loglijst.");
+        if (plannedFile.MetadataRevision is { } plannedRevision && selected.MetadataRevision is { } selectedRevision &&
+            !string.Equals(plannedRevision, selectedRevision, StringComparison.Ordinal))
+            throw new InvalidDataException("De online bronmetadata is gewijzigd. Vernieuw de loglijst.");
+        var expectedETag = plannedFile.ETag ?? selected.ETag;
+        if (plannedFile.ETag is { } plannedETag && selected.ETag is { } selectedETag && plannedETag != selectedETag)
+            throw new InvalidDataException("Een online logversie is gewijzigd. Vernieuw de loglijst.");
+        var response = await SendReadAsync(
+            () => CreateDownloadRequest(downloadUri, expectedETag, selected.UploadedAtUtc),
+            cancellationToken, signedDownload: true).ConfigureAwait(false);
+        try
+        {
+            if (expectedETag is not null && response.Headers.ETag?.ToString() != expectedETag)
+                throw new InvalidDataException("De ontvangen logversie wijkt af van het downloadplan (ETag).");
+            if (plannedFile.VersionId is { Length: > 0 } versionId &&
+                (!response.Headers.TryGetValues("x-amz-version-id", out var versions) || versions.SingleOrDefault() != versionId))
+                throw new InvalidDataException("De ontvangen logversie wijkt af van het downloadplan (version ID).");
+            if (selected.UploadedAtUtc is { } selectedUpload && response.Content.Headers.LastModified is { } receivedUpload &&
+                selectedUpload.ToUnixTimeSeconds() != receivedUpload.ToUnixTimeSeconds())
+                throw new InvalidDataException("De ontvangen uploadtijd wijkt af van de loglijst. Vernieuw de loglijst.");
+            if (response.Content.Headers.ContentLength is { } contentLength && contentLength != selected.SizeBytes)
+                throw new InvalidDataException("De downloadgrootte wijkt af van de loglijst. Vernieuw de loglijst.");
+            return response;
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+    }
+
+    private static HttpRequestMessage CreateDownloadRequest(Uri uri, string? expectedETag, DateTimeOffset? uploadedAt)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        if (expectedETag is not null)
+            request.Headers.IfMatch.Add(EntityTagHeaderValue.Parse(expectedETag));
+        else if (uploadedAt.HasValue)
+            request.Headers.IfUnmodifiedSince = uploadedAt;
+        return request;
+    }
+
+    // Retry only the failed read. Never replay annotation writes or append to a partially written ZIP entry.
+    private async Task<HttpResponseMessage> SendReadAsync(Func<HttpRequestMessage> createRequest,
+        CancellationToken cancellationToken, bool signedDownload = false)
+    {
+        const int maxAttempts = 3;
+        var completion = signedDownload ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead;
+        for (var attempt = 1; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var request = createRequest();
+            var response = await _httpClient.SendAsync(request, completion, cancellationToken).ConfigureAwait(false);
+            var status = response.StatusCode;
+            if (status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or
+                HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout)
+            {
+                var retryAfter = response.Headers.RetryAfter;
+                response.Dispose();
+                var delay = retryAfter?.Delta ?? retryAfter?.Date - _timeProvider.GetUtcNow() ?? TimeSpan.FromSeconds(attempt);
+                // Don't retry earlier than requested, or hold the window open for a long server cooldown.
+                if (attempt == maxAttempts || delay > TimeSpan.FromSeconds(10))
+                {
+                    var message = attempt == maxAttempts
+                        ? $"Online logs ophalen is na {attempt} pogingen mislukt (HTTP {(int)status})."
+                        : $"De server vraagt om langer te wachten (HTTP {(int)status}).";
+                    throw new HttpRequestException(message + " Probeer het later opnieuw.", null, status);
+                }
+                if (delay > TimeSpan.Zero)
+                    await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            try
+            {
+                if (signedDownload)
+                    await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+                else
+                    await EnsureDashboardSuccessAsync(request, response, cancellationToken).ConfigureAwait(false);
+                return response;
+            }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
+        }
     }
 
     private async Task EnsureDashboardSuccessAsync(HttpRequestMessage request, HttpResponseMessage response,

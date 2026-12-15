@@ -84,7 +84,7 @@ public sealed class ComparisonAndStorageVisualTests
         view.Width = 1400; view.Height = 1000;
         view.Measure(new Size(1400, 1000)); view.Arrange(new Rect(0, 0, 1400, 1000)); view.UpdateLayout();
     }
-    private static async Task Render(FrameworkElement view, string name)
+    internal static async Task Render(FrameworkElement view, string name)
     {
         Layout(view);
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
@@ -99,7 +99,7 @@ public sealed class ComparisonAndStorageVisualTests
         var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(bitmap));
         using var file = File.Create(Path.Combine(directory, name)); png.Save(file);
     }
-    private static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
+    internal static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
     {
         if (root is T item) yield return item;
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)

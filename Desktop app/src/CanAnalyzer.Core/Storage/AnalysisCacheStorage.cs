@@ -2,8 +2,8 @@ using System.Text;
 
 namespace CanAnalyzer.Core.Storage;
 
-/// <summary>Accounts for temporary analysis data and removes only abandoned, explicitly owned sessions.</summary>
-public static class AnalysisCacheStorage
+/// <summary>Accounts for temporary analysis data and protects sessions with active readers.</summary>
+public static partial class AnalysisCacheStorage
 {
     internal const string OwnerFileName = "owner.lock";
     internal const string OwnerSignature = "CANalyser temporary analysis session v1\n";
@@ -63,8 +63,19 @@ public static class AnalysisCacheStorage
     /// data handle does not prove that their lazy dataset is unused.
     /// </summary>
     public static AnalysisCacheCleanupResult ClearUnused(string directory, CancellationToken cancellationToken = default)
+        => Clear(directory, includeLegacy: false, cancellationToken);
+
+    /// <summary>
+    /// Explicit purge after closing the dataset and checking for other CANalyser instances.
+    /// Older versions used lazy reads with no persistent lock, so exclusive file access alone
+    /// is not enough to authorize this operation during normal cleanup.
+    /// </summary>
+    public static AnalysisCacheCleanupResult ClearAll(string directory, CancellationToken cancellationToken = default)
+        => Clear(directory, includeLegacy: true, cancellationToken);
+
+    private static AnalysisCacheCleanupResult Clear(string directory, bool includeLegacy, CancellationToken cancellationToken)
     {
-        var root = Path.GetFullPath(directory);
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         EnsureNoLinks(root);
         if (!Directory.Exists(root)) return new(new(0, 0, 0), 0, 0, 0, 0);
         long deletedBytes = 0;
@@ -72,17 +83,36 @@ public static class AnalysisCacheStorage
         var busySessions = 0;
         var unownedEntries = 0;
         var rejectedSessions = 0;
+        var legacyGroups = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in Directory.EnumerateFileSystemEntries(root))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var name = Path.GetFileName(entry);
-            if (!name.StartsWith(SessionPrefix, StringComparison.Ordinal) ||
-                !Guid.TryParseExact(name[SessionPrefix.Length..], "N", out _))
+            if (name.StartsWith(SessionPrefix, StringComparison.Ordinal) &&
+                Guid.TryParseExact(name[SessionPrefix.Length..], "N", out _))
             {
-                unownedEntries++;
-                continue;
+                var status = TryClearSession(entry, out var removed, cancellationToken);
+                Record(status, removed);
             }
-            var status = TryClearSession(entry, out var removed, cancellationToken);
+            else if (includeLegacy && IsLegacyPayload(Path.GetFileName(root), name))
+            {
+                var id = Path.GetFileNameWithoutExtension(name);
+                if (!legacyGroups.TryGetValue(id, out var group)) legacyGroups.Add(id, group = []);
+                group.Add(entry);
+            }
+            else unownedEntries++;
+        }
+        foreach (var group in legacyGroups.Values)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var status = TryClearLegacyGroup(group, Path.GetFileName(root) == "mf4-import", out var removed, cancellationToken);
+            Record(status, removed);
+        }
+        var remaining = Inspect(root, recursive: true);
+        return new(remaining with { DeletedBytes = deletedBytes }, deletedSessions, busySessions, unownedEntries, rejectedSessions);
+
+        void Record(CleanupStatus status, long removed)
+        {
             deletedBytes += removed;
             switch (status)
             {
@@ -92,8 +122,6 @@ public static class AnalysisCacheStorage
                 case CleanupStatus.Unsafe: rejectedSessions++; break;
             }
         }
-        var remaining = Inspect(root, recursive: true);
-        return new(remaining with { DeletedBytes = deletedBytes }, deletedSessions, busySessions, unownedEntries, rejectedSessions);
     }
 
     internal static void ReleaseSession(string directory)
@@ -168,14 +196,14 @@ public static class AnalysisCacheStorage
         }
     }
 
-    private static void EnsureNoLinks(string path)
+    internal static void EnsureNoLinks(string path)
     {
         for (var current = Path.GetFullPath(path); !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
         {
             try
             {
                 if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                    throw new UnsafeCachePathException("De analyseopslag bevat een bestandsverwijzing. Deze opslag wordt niet opgeruimd.");
+                    throw new UnsafeCachePathException("Het cachepad bevat een bestandsverwijzing. Deze opslag wordt niet opgeruimd.");
             }
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }

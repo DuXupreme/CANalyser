@@ -55,6 +55,7 @@ public sealed class LargeOnlineSelectionTests
         try
         {
             await Assert.ThrowsAsync<HttpRequestException>(() => service.DownloadArchiveAsync(Selection(371), null, default));
+            Assert.Equal(new[] { 200, 171, 171, 171 }, handler.BatchSizes);
             Assert.Equal(200, handler.Downloads);
             Assert.Empty(Directory.GetFiles(root));
         }
@@ -77,7 +78,8 @@ public sealed class LargeOnlineSelectionTests
                 Assert.NotNull(body);
                 Assert.InRange(body.Keys.Length, 1, 200);
                 BatchSizes.Add(body.Keys.Length);
-                if (FailSecondBatch && BatchSizes.Count == 2) return new(HttpStatusCode.ServiceUnavailable);
+                // Fail the same batch on both retries, not just its initial request.
+                if (FailSecondBatch && BatchSizes.Count >= 2) return new(HttpStatusCode.ServiceUnavailable);
                 return new(HttpStatusCode.OK) { Content = JsonContent.Create(new
                 {
                     files = body.Keys.Select(key => new { archiveName = key, url = "https://example.test/data/" + key }),

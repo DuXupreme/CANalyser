@@ -19,9 +19,9 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
     private readonly IMessageDialogService _messageDialogService;
     private readonly ITelemetryService _telemetryService;
     private Func<Task>? _applySettingsAsync;
-    private Func<Task>? _closeDatasetForStorageAsync;
-    private Func<bool>? _canCloseDatasetForStorage;
-    private readonly OnlineDownloadCache _downloadCache = new(OnlineDownloadCache.DefaultDirectory);
+    private Func<bool, Task>? _closeAndClearAsync;
+    private Func<bool, bool>? _canCloseAndClear;
+    private readonly OnlineDownloadCache _downloadCache;
 
     [ObservableProperty]
     private string _onlineCacheStatus = "Opslag wordt berekend...";
@@ -38,15 +38,16 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
     [ObservableProperty]
     private string _analysisCleanupStatus = string.Empty;
 
-    public string DownloadCacheDirectory => OnlineDownloadCache.DefaultDirectory;
-    public string FrameCacheDirectory => System.IO.Path.Combine(AnalysisCacheStorage.DefaultDirectory, "frame-cache");
-    public string SampleCacheDirectory => System.IO.Path.Combine(AnalysisCacheStorage.DefaultDirectory, "sample-cache");
-    public string ConversionCacheDirectory => System.IO.Path.Combine(AnalysisCacheStorage.DefaultDirectory, "mf4-import");
+    public string DownloadCacheDirectory { get; }
+    public string FrameCacheDirectory { get; }
+    public string SampleCacheDirectory { get; }
+    public string ConversionCacheDirectory { get; }
 
     public IAsyncRelayCommand RefreshOnlineCacheCommand { get; }
     public IAsyncRelayCommand ClearOnlineCacheCommand { get; }
     public IAsyncRelayCommand ClearUnusedAnalysisCacheCommand { get; }
     public IAsyncRelayCommand CloseDatasetAndClearAnalysisCacheCommand { get; }
+    public IAsyncRelayCommand ClearAllCacheCommand { get; }
 
     [ObservableProperty]
     private string? _logFilePath;
@@ -137,8 +138,16 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         IUpdateService updateService,
         IMessageDialogService messageDialogService,
         ITelemetryService telemetryService,
-        DisplayLimits displayLimits)
+        DisplayLimits displayLimits,
+        string? analysisCacheDirectory = null,
+        string? downloadCacheDirectory = null)
     {
+        analysisCacheDirectory ??= AnalysisCacheStorage.DefaultDirectory;
+        FrameCacheDirectory = System.IO.Path.Combine(analysisCacheDirectory, "frame-cache");
+        SampleCacheDirectory = System.IO.Path.Combine(analysisCacheDirectory, "sample-cache");
+        ConversionCacheDirectory = System.IO.Path.Combine(analysisCacheDirectory, "mf4-import");
+        DownloadCacheDirectory = downloadCacheDirectory ?? OnlineDownloadCache.DefaultDirectory;
+        _downloadCache = new(DownloadCacheDirectory);
         _updateService = updateService;
         _messageDialogService = messageDialogService;
         _telemetryService = telemetryService;
@@ -157,15 +166,17 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         CheckForUpdatesCommand = new AsyncRelayCommand(CheckForUpdatesAsync);
         RefreshOnlineCacheCommand = new AsyncRelayCommand(() => UpdateOnlineCacheAsync(false), () => !IsCacheBusy);
         ClearOnlineCacheCommand = new AsyncRelayCommand(() => UpdateOnlineCacheAsync(true), () => !IsCacheBusy);
-        ClearUnusedAnalysisCacheCommand = new AsyncRelayCommand(() => ClearAnalysisStorageAsync(false), () => !IsCacheBusy);
-        CloseDatasetAndClearAnalysisCacheCommand = new AsyncRelayCommand(() => ClearAnalysisStorageAsync(true),
-            () => !IsCacheBusy && _closeDatasetForStorageAsync is not null && _canCloseDatasetForStorage?.Invoke() == true);
+        ClearUnusedAnalysisCacheCommand = new AsyncRelayCommand(() => RunCleanupAsync(closeDataset: false), () => !IsCacheBusy);
+        CloseDatasetAndClearAnalysisCacheCommand = new AsyncRelayCommand(() => RunCleanupAsync(closeDataset: true),
+            () => !IsCacheBusy && _canCloseAndClear?.Invoke(false) == true);
+        ClearAllCacheCommand = new AsyncRelayCommand(() => RunCleanupAsync(closeDataset: true, all: true),
+            () => !IsCacheBusy && _canCloseAndClear?.Invoke(true) == true);
     }
 
-    public void BindAnalysisStorageHandlers(Func<Task> closeDatasetAsync, Func<bool> canCloseDataset)
+    internal void BindAnalysisStorageHandlers(Func<bool, Task> closeAndClearAsync, Func<bool, bool> canCloseAndClear)
     {
-        _closeDatasetForStorageAsync = closeDatasetAsync;
-        _canCloseDatasetForStorage = canCloseDataset;
+        _closeAndClearAsync = closeAndClearAsync;
+        _canCloseAndClear = canCloseAndClear;
         NotifyStorageStateChanged();
     }
 
@@ -175,37 +186,29 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         ClearOnlineCacheCommand.NotifyCanExecuteChanged();
         ClearUnusedAnalysisCacheCommand.NotifyCanExecuteChanged();
         CloseDatasetAndClearAnalysisCacheCommand.NotifyCanExecuteChanged();
+        ClearAllCacheCommand.NotifyCanExecuteChanged();
     }
 
-    private async Task ClearAnalysisStorageAsync(bool closeDataset)
+    private async Task RunCleanupAsync(bool closeDataset, bool all = false)
     {
         if (IsCacheBusy) return;
-        if (closeDataset && (_canCloseDatasetForStorage?.Invoke() != true || _closeDatasetForStorageAsync is null)) return;
+        if (closeDataset && (_canCloseAndClear?.Invoke(all) != true || _closeAndClearAsync is null)) return;
+        if (all && !_messageDialogService.Confirm("Alle cache wissen?",
+            "CANalyser stopt lopende analyses en sluit de huidige dataset. Alle lokale downloads, tijdelijke conversies " +
+            "en herkende analysebestanden van huidige en oudere versies worden gewist.\n\n" +
+            "Bronlogs, databases, instellingen, profielen, exports en logs op AWS blijven behouden. " +
+            "Voor online logs moet je opnieuw downloaden.\n\nWil je doorgaan?")) return;
         IsCacheBusy = true;
         NotifyStorageStateChanged();
         try
         {
-            if (closeDataset) await _closeDatasetForStorageAsync!();
-            AnalysisCleanupStatus = "Ongebruikte analyseopslag opruimen...";
-            var results = await Task.Run(() => new[]
-            {
-                AnalysisCacheStorage.ClearUnused(FrameCacheDirectory),
-                AnalysisCacheStorage.ClearUnused(SampleCacheDirectory),
-                AnalysisCacheStorage.ClearUnused(ConversionCacheDirectory)
-            });
-            var deleted = results.Sum(result => result.Usage.DeletedBytes);
-            var active = results.Sum(result => result.BusySessions);
-            var legacy = results.Sum(result => result.UnownedEntries);
-            var unsafeSessions = results.Sum(result => result.RejectedSessions);
-            AnalysisCleanupStatus = $"{FormatCacheSize(deleted)} vrijgemaakt. {active:N0} actieve of vergrendelde sessies behouden.";
-            if (legacy > 0)
-                AnalysisCleanupStatus += $" {legacy:N0} oude of onbekende opslagitems behouden: hun eigenaar kan niet betrouwbaar worden vastgesteld.";
-            if (unsafeSessions > 0)
-                AnalysisCleanupStatus += $" {unsafeSessions:N0} sessies met bestandsverwijzingen overgeslagen.";
+            AnalysisCleanupStatus = all ? "Lokale cache opruimen..." : "Ongebruikte analyseopslag opruimen...";
+            if (closeDataset) await _closeAndClearAsync!(all);
+            else await ClearStorageAsync(all: false);
         }
-        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            AnalysisCleanupStatus = $"Analyseopslag kon niet volledig worden opgeruimd: {ex.Message}";
+            AnalysisCleanupStatus = $"Opruimen niet voltooid. {ex.Message}";
         }
         finally
         {
@@ -213,6 +216,30 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
             NotifyStorageStateChanged();
         }
         await UpdateOnlineCacheAsync(false);
+    }
+
+    internal async Task ClearStorageAsync(bool all, Func<Task>? closeDataset = null, ICollection<string>? removedDownloads = null)
+    {
+        string[] roots = [FrameCacheDirectory, SampleCacheDirectory, ConversionCacheDirectory];
+        // Disposing the current dataset also deletes files. Count those before its last reader exits.
+        var before = closeDataset is null ? 0 : await Task.Run(() =>
+            roots.Sum(root => AnalysisCacheStorage.Inspect(root, recursive: true).Bytes));
+        if (closeDataset is not null) await closeDataset();
+        var results = await Task.Run(() => roots.Select(root =>
+            all ? AnalysisCacheStorage.ClearAll(root) : AnalysisCacheStorage.ClearUnused(root)).ToArray());
+        var downloads = all ? await Task.Run(() => _downloadCache.Clear(removedPaths: removedDownloads)) : null;
+        var deleted = closeDataset is null ? results.Sum(result => result.Usage.DeletedBytes)
+            : Math.Max(0, before - results.Sum(result => result.Usage.Bytes));
+        var active = results.Sum(result => result.BusySessions);
+        var unowned = results.Sum(result => result.UnownedEntries);
+        var rejected = results.Sum(result => result.RejectedSessions);
+        AnalysisCleanupStatus = $"{FormatCacheSize(deleted + (downloads?.DeletedBytes ?? 0))} vrijgemaakt.";
+        if (active > 0) AnalysisCleanupStatus += $" {active:N0} actieve of vergrendelde analysesessies behouden.";
+        if (downloads is { Files: > 0 }) AnalysisCleanupStatus += $" {downloads.Files:N0} downloads konden niet worden gewist.";
+        if (unowned > 0) AnalysisCleanupStatus += all
+            ? $" {unowned:N0} onbekende items behouden."
+            : $" {unowned:N0} oude of onbekende items behouden. Kies ‘Alle cache wissen’ voor oude cachebestanden.";
+        if (rejected > 0) AnalysisCleanupStatus += $" {rejected:N0} sessies met bestandsverwijzingen overgeslagen.";
     }
 
     private async Task UpdateOnlineCacheAsync(bool clear)
@@ -230,12 +257,12 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
                 AnalysisCacheStorage.Inspect(FrameCacheDirectory, recursive: true),
                 AnalysisCacheStorage.Inspect(SampleCacheDirectory, recursive: true),
                 AnalysisCacheStorage.Inspect(ConversionCacheDirectory, recursive: true)));
-            AnalysisCacheStatus = $"Frame-cache: {FormatCacheSize(frames.Bytes)} ({frames.Files:N0} bestanden)\n" +
-                                  $"Gedecodeerde data: {FormatCacheSize(samples.Bytes)} ({samples.Files:N0} bestanden)\n" +
-                                  $"Tijdelijke conversie: {FormatCacheSize(conversion.Bytes)} ({conversion.Files:N0} bestanden)";
-            TotalCacheStatus = $"Getoonde cacheopslag: {FormatCacheSize(usage.Bytes + frames.Bytes + samples.Bytes + conversion.Bytes)}";
-            OnlineCacheStatus = $"Downloads: {FormatCacheSize(usage.Bytes)} ({usage.Files:N0} bestanden).";
-            if (clear) OnlineCacheStatus += $" {usage.DeletedBytes / 1024d / 1024d:N1} MB vrijgemaakt. Actieve of vergrendelde bestanden blijven bewaard.";
+            AnalysisCacheStatus = $"Frame-cache: {FormatUsage(frames)}\n" +
+                                  $"Gedecodeerde data: {FormatUsage(samples)}\n" +
+                                  $"Tijdelijke conversie: {FormatUsage(conversion)}";
+            TotalCacheStatus = $"Lokale cache: {FormatCacheSize(usage.Bytes + frames.Bytes + samples.Bytes + conversion.Bytes)}";
+            OnlineCacheStatus = $"Downloads: {FormatUsage(usage)}";
+            if (clear) AnalysisCleanupStatus = $"{FormatCacheSize(usage.DeletedBytes)} vrijgemaakt. Actieve of vergrendelde bestanden blijven bewaard.";
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
         {
@@ -250,9 +277,16 @@ public sealed partial class SettingsDiagnosticsViewModel : ObservableObject
         }
     }
 
-    private static string FormatCacheSize(long bytes) => bytes >= 1024L * 1024 * 1024
-        ? $"{bytes / (1024d * 1024 * 1024):N2} GB"
-        : $"{bytes / (1024d * 1024):N1} MB";
+    private static string FormatUsage(CacheUsage usage) =>
+        $"{FormatCacheSize(usage.Bytes)} ({usage.Files:N0} {(usage.Files == 1 ? "bestand" : "bestanden")})";
+
+    private static string FormatCacheSize(long bytes) => bytes switch
+    {
+        >= 1024L * 1024 * 1024 => $"{bytes / (1024d * 1024 * 1024):N2} GB",
+        >= 1024 * 1024 => $"{bytes / (1024d * 1024):N1} MB",
+        >= 1024 => $"{bytes / 1024d:N1} kB",
+        _ => $"{bytes:N0} B"
+    };
 
     /// <summary>Versie van de draaiende app, voor weergave.</summary>
     public string AppVersion => _updateService.CurrentVersion;

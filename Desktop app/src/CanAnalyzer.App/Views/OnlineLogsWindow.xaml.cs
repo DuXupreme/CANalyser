@@ -18,11 +18,14 @@ public partial class OnlineLogsWindow : Window
     private int _maximumSelection = Mdf4ImportLimits.MaximumFiles;
     private bool _isTruncated;
     private int _unknownRecordingTimes;
+    private int _uncheckedDiagnostics;
     private HashSet<string>? _keysToRestore;
     private string? _restoreNotice;
     private string? _loadError;
     private CancellationTokenSource? _busyIndicatorDelay;
     private bool _annotationsAvailable;
+    private readonly HashSet<string> _diagnosticKeys = new(StringComparer.Ordinal);
+    private bool _changingSelection;
 
     public OnlineLogsWindow(IOnlineLogService onlineLogService, IOnlineLogSelectionHistoryStore historyStore)
     {
@@ -31,7 +34,7 @@ public partial class OnlineLogsWindow : Window
         _historyStore = historyStore;
         DataContext = this;
         System.Windows.Data.CollectionViewSource.GetDefaultView(Rows).Filter = item =>
-            item is OnlineLogRow row && (!row.IsExcluded || ShowExcludedBox.IsChecked == true);
+            item is OnlineLogRow row && IsRowVisible(row);
         MachineBox.ItemsSource = OnlineMachineCatalog.Machines;
         MachineBox.SelectedIndex = 0;
         FromPicker.SelectedDate = DateTime.Today.AddDays(-7);
@@ -53,6 +56,13 @@ public partial class OnlineLogsWindow : Window
         if (!_windowCts.IsCancellationRequested) await RefreshAsync();
     }
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
+
+    private void ClearRows()
+    {
+        _uncheckedDiagnostics = 0;
+        Rows.Clear();
+        _diagnosticKeys.Clear();
+    }
 
     private async Task RefreshAsync()
     {
@@ -77,20 +87,24 @@ public partial class OnlineLogsWindow : Window
             var toUtc = new DateTimeOffset(to.Date.AddDays(1)).ToUniversalTime();
             var result = await WithAuthenticationAsync(() =>
                 _onlineLogService.GetLogsAsync(machineId, fromUtc, toUtc, SelectedTimeBasis, _windowCts.Token));
-            Rows.Clear();
+            ClearRows();
             _maximumSelection = result.MaximumSelection;
             _isTruncated = result.Truncated;
             _unknownRecordingTimes = result.UnknownRecordingTimes;
+            _uncheckedDiagnostics = result.UncheckedDiagnosticCandidates;
             _annotationsAvailable = result.AnnotationsAvailable;
-            var newestFile = result.Files.Where(file => file.Annotation?.Excluded != true &&
+            bool CanSelect(OnlineLogFile file) => file.Annotation?.Excluded != true &&
+                (!file.IsDiagnosticOnly || ShowDiagnosticsBox.IsChecked == true);
+            var newestFile = result.Files.Where(file => CanSelect(file) &&
                     (SelectedTimeBasis == "uploaded" || file.RecordedAt.HasValue))
                 .OrderByDescending(file => SelectedTimeBasis == "uploaded" ? file.UploadedAt : file.RecordedAt).FirstOrDefault();
             var restoreKeys = _keysToRestore;
             foreach (var file in result.Files)
             {
+                if (file.IsDiagnosticOnly) _diagnosticKeys.Add(file.Key);
                 var row = new OnlineLogRow
                 {
-                    IsSelected = file.Annotation?.Excluded != true && (restoreKeys is not null
+                    IsSelected = CanSelect(file) && (restoreKeys is not null
                         ? restoreKeys.Contains(file.Key)
                         : newestFile is not null &&
                           string.Equals(file.Logger, newestFile.Logger, StringComparison.Ordinal) &&
@@ -114,14 +128,14 @@ public partial class OnlineLogsWindow : Window
                 var restored = Rows.Count(row => row.IsSelected);
                 _restoreNotice = restored == restoreKeys.Count
                     ? $"Recente selectie hersteld: {restored:N0} bestand(en)."
-                    : $"Recente selectie deels hersteld: {restored:N0} van {restoreKeys.Count:N0} bestand(en) zijn nog online beschikbaar.";
+                    : $"Van de recente selectie zijn {restored:N0} van {restoreKeys.Count:N0} bestand(en) zichtbaar en geselecteerd.";
                 _keysToRestore = null;
             }
 
         }
         catch (OnlineLogSignInCanceledException)
         {
-            Rows.Clear();
+            ClearRows();
             _isTruncated = false;
             _unknownRecordingTimes = 0;
             _loadError = "Aanmelden geannuleerd. Klik op Vernieuwen om opnieuw aan te melden.";
@@ -131,7 +145,7 @@ public partial class OnlineLogsWindow : Window
         }
         catch (Exception ex)
         {
-            Rows.Clear();
+            ClearRows();
             _isTruncated = false;
             _unknownRecordingTimes = 0;
             _loadError = "Online logs konden niet worden opgehaald. Klik op Vernieuwen om opnieuw te proberen.";
@@ -153,13 +167,13 @@ public partial class OnlineLogsWindow : Window
             MessageBox.Show(this, "Selecteer minimaal één MF4-bestand.", "Online logs", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        if (selected.Length > _maximumSelection)
+        var selections = CreateSelectionWithOmissions(selected);
+        if (selections.Length > _maximumSelection)
         {
             MessageBox.Show(this, $"Selecteer maximaal {_maximumSelection:N0} bestanden per analyse.", "Online logs", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
-        var selections = CreateSelectionWithOmissions(selected);
         var validation = ValidateSelection(selections);
         if (!validation.IsValid)
         {
@@ -187,7 +201,7 @@ public partial class OnlineLogsWindow : Window
             }
         }
 
-        SetBusy(true, $"{selected.Length:N0} bestand(en) downloaden...");
+        SetBusy(true, $"{selections.Count(file => file.Annotation?.Excluded != true):N0} bestand(en) downloaden...");
         try
         {
             var progress = new Progress<OnlineDownloadProgress>(value =>
@@ -242,26 +256,26 @@ public partial class OnlineLogsWindow : Window
     {
         LogsGrid.CommitEdit();
         if (LogsGrid.SelectedItem is not OnlineLogRow active) return;
-        foreach (var row in Rows.Where(row => row.Logger == active.Logger && row.Session == active.Session))
-            row.IsSelected = selected && !row.IsExcluded;
-        UpdateSelectionStatus();
+        SetSelection(Rows.Where(row => row.Logger == active.Logger && row.Session == active.Session), selected);
     }
 
-    private void OnSelectAllClick(object sender, RoutedEventArgs e)
-    {
-        foreach (var row in Rows) row.IsSelected = !row.IsExcluded;
-        UpdateSelectionStatus();
-    }
+    private void OnSelectAllClick(object sender, RoutedEventArgs e) => SetSelection(Rows, true);
+    private void OnSelectNoneClick(object sender, RoutedEventArgs e) => SetSelection(Rows, false);
 
-    private void OnSelectNoneClick(object sender, RoutedEventArgs e)
+    private void SetSelection(IEnumerable<OnlineLogRow> rows, bool selected)
     {
-        foreach (var row in Rows) row.IsSelected = false;
+        _changingSelection = true;
+        try
+        {
+            foreach (var row in rows) row.IsSelected = selected && !row.IsExcluded && IsRowVisible(row);
+        }
+        finally { _changingSelection = false; }
         UpdateSelectionStatus();
     }
 
     private void OnRowPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(OnlineLogRow.IsSelected)) UpdateSelectionStatus();
+        if (!_changingSelection && e.PropertyName == nameof(OnlineLogRow.IsSelected)) UpdateSelectionStatus();
     }
 
     private void UpdateSelectionStatus()
@@ -271,8 +285,9 @@ public partial class OnlineLogsWindow : Window
         var selection = CreateSelectionWithOmissions(selected);
         var validation = ValidateSelection(selection);
         var withinMaximum = selection.Length <= _maximumSelection;
-        var withinSize = selected.Sum(static row => row.SizeBytes) <= Mdf4ImportLimits.MaximumBytes &&
-                         selected.All(static row => row.SizeBytes >= 0 && row.SizeBytes <= Mdf4ImportLimits.MaximumFileBytes);
+        var withinSize = selection.Sum(static file => file.SizeBytes) <= Mdf4ImportLimits.MaximumBytes &&
+                         selection.All(static file => file.SizeBytes >= 0 && file.SizeBytes <= Mdf4ImportLimits.MaximumFileBytes);
+        ShowDiagnosticsBox.Content = $"Loggerdiagnostiek tonen ({_diagnosticKeys.Count:N0})";
         if (_loadError is not null)
         {
             StatusText.Text = _loadError;
@@ -283,6 +298,13 @@ public partial class OnlineLogsWindow : Window
         if (Rows.Count == 0)
         {
             StatusText.Text = "Geen MF4-bestanden gevonden met de gekozen datum in deze periode.";
+            StatusText.Foreground = new SolidColorBrush(Color.FromRgb(94, 107, 117));
+        }
+        else if (LogsGrid.Items.Count == 0)
+        {
+            StatusText.Text = _diagnosticKeys.Count == Rows.Count
+                ? "Deze periode bevat alleen loggerdiagnostiek. Vink ‘Loggerdiagnostiek tonen’ aan om de bestanden te bekijken."
+                : "Alle gevonden bestanden zijn verborgen. Pas de filters voor loggerdiagnostiek of gemarkeerde bestanden aan.";
             StatusText.Foreground = new SolidColorBrush(Color.FromRgb(94, 107, 117));
         }
         else if (!withinMaximum)
@@ -303,12 +325,18 @@ public partial class OnlineLogsWindow : Window
         else
         {
             var sessionText = $" uit {selected.Select(row => (row.Logger, row.Session)).Distinct().Count()} sessie(s)";
-            StatusText.Text = $"{selected.Length:N0} van {Rows.Count:N0} bestand(en){sessionText} geselecteerd, " +
-                              $"{FormatBytes(selected.Sum(static row => row.SizeBytes))}." +
+            var downloadBytes = selection.Where(file => file.Annotation?.Excluded != true).Sum(file => file.SizeBytes);
+            StatusText.Text = $"{selected.Length:N0} van {LogsGrid.Items.Count:N0} bestand(en){sessionText} geselecteerd, " +
+                              $"{FormatBytes(downloadBytes)}." +
                               (_isTruncated ? " Er zijn meer resultaten; kies een kortere periode om alles te zien." : string.Empty);
+            var intermediate = selection.Count(file => file.Annotation?.Excluded != true && _diagnosticKeys.Contains(file.Key));
+            if (ShowDiagnosticsBox.IsChecked != true && intermediate > 0)
+                StatusText.Text += $" Voor een complete reeks bevat de download ook {intermediate:N0} tussenliggende bestand(en) met alleen loggerdiagnostiek.";
             StatusText.Foreground = new SolidColorBrush(Color.FromRgb(94, 107, 117));
         }
         if (!string.IsNullOrWhiteSpace(_restoreNotice)) StatusText.Text = _restoreNotice + " " + StatusText.Text;
+        if (_uncheckedDiagnostics > 0)
+            StatusText.Text += $" {_uncheckedDiagnostics:N0} kleine bestand(en) nog niet gecontroleerd. Klik op Vernieuwen om door te gaan.";
         if (_unknownRecordingTimes > 0)
             StatusText.Text += $" Van {_unknownRecordingTimes:N0} bestand(en) is de meettijd niet leesbaar." +
                 (SelectedTimeBasis == "recording" ? " Deze vallen buiten de loggerdatumselectie." : " De ontvangsttijd blijft beschikbaar.");
@@ -359,6 +387,7 @@ public partial class OnlineLogsWindow : Window
         ToPicker.IsEnabled = !busy;
         TimeBasisBox.IsEnabled = !busy;
         ShowExcludedBox.IsEnabled = !busy;
+        ShowDiagnosticsBox.IsEnabled = !busy;
         AnnotationReasonBox.IsEnabled = !busy && _annotationsAvailable;
         MarkExcludedButton.IsEnabled = !busy && _annotationsAvailable;
         UnmarkExcludedButton.IsEnabled = !busy && _annotationsAvailable;
@@ -409,7 +438,7 @@ public partial class OnlineLogsWindow : Window
             MessageBox.Show(this, ex.Message, "Afmelden mislukt", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
-        Rows.Clear();
+        ClearRows();
         _isTruncated = false;
         _unknownRecordingTimes = 0;
         _restoreNotice = null;
