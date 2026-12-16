@@ -41,14 +41,16 @@ jobs:
       - name: Build Windows x64 and validate release identity
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'publish'
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'global.json'), '{"sdk":{"version":"10.0.201","rollForward":"disable"}}')
+          if ((dotnet --version) -ne '10.0.201') { throw 'SDK selection failed' }
           dotnet tool restore
           if ($LASTEXITCODE) { throw 'Failed to restore Velopack' }
-          dotnet publish src/CanAnalyzer.App/CanAnalyzer.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:PublishReadyToRun=true -p:DebugType=None -p:DebugSymbols=false -o $out
+          dotnet publish src/CanAnalyzer.App/CanAnalyzer.App.csproj -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=8.0.25 -p:PublishSingleFile=false -p:PublishReadyToRun=true -p:DebugType=None -p:DebugSymbols=false -o $out
           if ($LASTEXITCODE) { throw 'Publish failed' }
           $names = [string[]](Get-ChildItem -LiteralPath $out -File -Recurse | ForEach-Object { [IO.Path]::GetRelativePath($out, $_.FullName).Replace('\','/') })
           [Array]::Sort($names,[StringComparer]::Ordinal)
           $paths = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes([string]::Join([char]10,$names))))
-          if ($paths -ne '74D9B98179EC2FC7801CD2969472E8B0DFAD91039E9961687B589126A2062ABF') { throw 'Published file names differ from the audited build' }
+          if ($paths -ne '74D9B98179EC2FC7801CD2969472E8B0DFAD91039E9961687B589126A2062ABF') { Write-Host "Files: $($names.Count), fingerprint: $paths"; $names | Write-Output; throw 'Published file names differ from the audited build' }
           foreach ($file in 'CanAnalyzer.dll','CanAnalyzer.exe','CanAnalyzer.Core.dll') {
             $identity = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $out $file))
             if (!$identity.ProductVersion.EndsWith("+$env:SOURCE_SHA") -or ($file -ne 'CanAnalyzer.Core.dll' -and $identity.FileVersion -ne '2.5.3.0')) { throw "Wrong version of $file" }
