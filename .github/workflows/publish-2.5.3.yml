@@ -1,0 +1,121 @@
+name: Publish CANalyser 2.5.3
+on:
+  push:
+    branches: ['release/publish-2.5.3']
+permissions:
+  contents: read
+concurrency: release-canalyser-2.5.3
+jobs:
+  publish:
+    if: github.repository == 'DuXupreme/CANalyser' && github.ref == 'refs/heads/release/publish-2.5.3'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      actions: read
+    env:
+      SOURCE_SHA: a32cdb5bc916902542ebc020486af0542f8b8abc
+      REPO: DuXupreme/CANalyser
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: Desktop app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a32cdb5bc916902542ebc020486af0542f8b8abc
+          persist-credentials: false
+      - name: Confirm release source and passed tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or (git rev-parse 'HEAD^{tree}') -ne '5047f018e8e9a53e1a2100d0a09b38a2bd6cd906') { throw 'Unexpected source' }
+          $run = gh api "repos/$env:REPO/actions/runs/49566814265" | ConvertFrom-Json
+          if ($run.head_sha -ne $env:SOURCE_SHA -or $run.conclusion -ne 'success') { throw 'CI did not pass' }
+          if ((gh api "repos/$env:REPO/commits/main" --jq .sha) -ne $env:SOURCE_SHA) { throw 'main changed' }
+          if ((gh api "repos/$env:REPO/releases/latest" --jq .tag_name) -ne 'v2.5.2') { throw 'Unexpected previous release' }
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.201'
+      - name: Build Windows x64 and validate release identity
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'publish'
+          dotnet tool restore
+          if ($LASTEXITCODE) { throw 'Failed to restore Velopack' }
+          dotnet publish src/CanAnalyzer.App/CanAnalyzer.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:PublishReadyToRun=true -p:DebugType=None -p:DebugSymbols=false -o $out
+          if ($LASTEXITCODE) { throw 'Publish failed' }
+          $names = [string[]](Get-ChildItem -LiteralPath $out -File -Recurse | ForEach-Object { [IO.Path]::GetRelativePath($out, $_.FullName).Replace('\','/') })
+          [Array]::Sort($names,[StringComparer]::Ordinal)
+          $paths = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes([string]::Join([char]10,$names))))
+          if ($paths -ne '74D9B98179EC2FC7801CD2969472E8B0DFAD91039E9961687B589126A2062ABF') { throw 'Published file names differ from the audited build' }
+          foreach ($file in 'CanAnalyzer.dll','CanAnalyzer.exe','CanAnalyzer.Core.dll') {
+            $identity = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $out $file))
+            if (!$identity.ProductVersion.EndsWith("+$env:SOURCE_SHA") -or ($file -ne 'CanAnalyzer.Core.dll' -and $identity.FileVersion -ne '2.5.3.0')) { throw "Wrong version of $file" }
+          }
+          if ((Get-FileHash "$out/Tools/Mdf4/mdf2peak.exe").Hash -ne '30B7524CC5CEAF7B46E64BB2F4E3AF90262D2DB0607122B08B83606C1CA8AE9C') { throw 'Converter mismatch' }
+      - name: Produce and verify full and delta updates
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'publish'
+          $pack = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/packages").FullName
+          $dest = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/assets").FullName
+          $old = 'CanAnalyzer-2.5.2-full.nupkg'
+          Invoke-WebRequest "https://github.com/$env:REPO/releases/download/v2.5.2/$old" -OutFile "$pack/$old"
+          if ((Get-FileHash "$pack/$old").Hash -ne '8294701AE50305408FC0F47473F0963ECBF003142E4C18EE47DF046848D4E1B4') { throw 'Baseline mismatch' }
+          dotnet vpk pack --skip-updates --packId CanAnalyzer --packVersion 2.5.3 --packDir $out --mainExe CanAnalyzer.exe --packTitle CANalyser --packAuthors 'Gyrari B.V.' --channel win --splashImage installer/velopack/splash.png --icon installer/velopack/app.ico -o $pack
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
+          $feed = Get-Content "$pack/releases.win.json" -Raw | ConvertFrom-Json
+          $feed.Assets = @($feed.Assets | Where-Object Version -eq '2.5.3')
+          if ($feed.Assets.Count -ne 2 -or 'Full' -notin $feed.Assets.Type -or 'Delta' -notin $feed.Assets.Type) { throw 'Missing updates' }
+          foreach ($a in $feed.Assets) {
+            $name = 'CanAnalyzer-2.5.3-' + $a.Type.ToLowerInvariant() + '.nupkg'
+            if ($a.FileName -cne $name -or (Get-Item "$pack/$name").Length -ne $a.Size -or (Get-FileHash "$pack/$name").Hash -ne $a.SHA256 -or (Get-FileHash "$pack/$name" -Algorithm SHA1).Hash -ne $a.SHA1) { throw "Invalid package $name" }
+            Copy-Item -LiteralPath "$pack/$name" -Destination $dest
+          }
+          $full = $feed.Assets | Where-Object Type -eq Full
+          [IO.File]::WriteAllText("$dest/releases.win.json", ($feed | ConvertTo-Json -Depth 10 -Compress), [Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText("$dest/RELEASES", "$($full.SHA1) $($full.FileName) $($full.Size)", [Text.UTF8Encoding]::new($true))
+          Copy-Item -LiteralPath "$pack/CanAnalyzer-win-Setup.exe","$pack/CanAnalyzer-win-Portable.zip" -Destination $dest
+          foreach ($package in $full.FileName,'CanAnalyzer-win-Portable.zip') {
+            $zip = [IO.Compression.ZipFile]::OpenRead("$dest/$package")
+            try {
+              foreach ($file in 'CanAnalyzer.exe','CanAnalyzer.dll','CanAnalyzer.Core.dll','Tools/Mdf4/mdf2peak.exe','Tools/Mdf4/LICENSE') {
+                $entries = @($zip.Entries | Where-Object { $_.FullName -cmatch ('(^|/)' + [regex]::Escape($file) + '$') })
+                if ($entries.Count -ne 1) { throw "Missing or duplicate $file" }
+                $stream = $entries[0].Open()
+                try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+                if ($hash -ne (Get-FileHash "$out/$file").Hash) { throw "Packaged binary mismatch for $file" }
+              }
+            } finally { $zip.Dispose() }
+          }
+      - name: Upload draft and publish only verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/assets" -File)
+          if ($files.Count -ne 6) { throw 'Expecting exactly six assets' }
+          $paths = $files.FullName
+          if ((gh api "repos/$env:REPO/releases/latest" --jq .tag_name) -ne 'v2.5.2') { throw 'Release has changed' }
+          gh release create v2.5.3 @paths --repo $env:REPO --draft --target $env:SOURCE_SHA --title 'CANalyser 2.5.3' --notes-file RELEASE_NOTES_2.5.3.md
+          if ($LASTEXITCODE) { throw 'Draft upload failed' }
+          $draft = gh release view v2.5.3 --repo $env:REPO --json databaseId,isDraft,targetCommitish | ConvertFrom-Json
+          if (!$draft.isDraft -or $draft.targetCommitish -ne $env:SOURCE_SHA) { throw 'Draft target mismatch' }
+          $remote = gh api "repos/$env:REPO/releases/$($draft.databaseId)" | ConvertFrom-Json
+          if ($remote.assets.Count -ne 6) { throw 'Incomplete release' }
+          foreach ($f in $files) {
+            $asset = $remote.assets | Where-Object name -CEQ $f.Name
+            if ($asset.state -ne 'uploaded' -or $asset.size -ne $f.Length -or $asset.digest -ne ('sha256:' + (Get-FileHash $f.FullName).Hash)) { throw "Upload mismatch for $($f.Name)" }
+          }
+          gh release edit v2.5.3 --repo $env:REPO --draft=false --latest
+          if ($LASTEXITCODE) { throw 'Failed to publish' }
+      - name: Verify published release without credentials
+        run: |
+          $api = "https://api.github.com/repos/$env:REPO"
+          $release = Invoke-RestMethod "$api/releases/latest"
+          if ($release.tag_name -ne 'v2.5.3' -or $release.draft -or $release.prerelease -or $release.assets.Count -ne 6 -or (Invoke-RestMethod "$api/commits/v2.5.3").sha -ne $env:SOURCE_SHA) { throw 'Release verification failed' }
+          foreach ($file in Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/assets" -File) {
+            $download = "$env:RUNNER_TEMP/check-$($file.Name)"
+            Invoke-WebRequest "https://github.com/$env:REPO/releases/download/v2.5.3/$($file.Name)" -OutFile $download
+            if ((Get-FileHash $download).Hash -ne (Get-FileHash $file.FullName).Hash) { throw "Public download mismatch for $($file.Name)" }
+            Write-Host "Verified $($file.Name) $((Get-FileHash $download).Hash)"
+          }
